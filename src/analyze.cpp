@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <cstring>
+#include <thread>
 
 namespace esx {
 namespace {
@@ -399,9 +400,86 @@ bool Analysis::run() {
         frame_has_slice = false;
     };
 
+    // ---------------------------------------------------------- 并行预解析
+    // 每个 slice header 的解析互相独立（只读 SPS/PPS），先并行算出来，
+    // 再串行按 first_slice 切 AU —— 大流上这一段能省掉一半以上的时间
+    struct SlicePre {
+        uint8_t first_slice = 0;
+        char    type = 0;
+        int32_t frame_num = -1;
+        int32_t poc = -1;
+    };
+    std::vector<SlicePre> pre(table.nals.size());
+
+    if (codec == Codec::H264 || codec == Codec::H265) {
+        const size_t total = table.nals.size();
+        int nth = static_cast<int>(std::thread::hardware_concurrency());
+        if (nth <= 0) nth = 1;
+        if (nth > 8) nth = 8;
+        if (total < 30000) nth = 1;          // 小流起线程反而亏
+
+        auto work = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                const NalUnit& u = table.nals[i];
+                if (!is_vcl(codec, u.type)) continue;
+                const uint8_t* p = d + u.off;
+                SlicePre& sp = pre[i];
+
+                if (codec == Codec::H264) {
+                    const int pps_id = peek_h264_pps_id(p, u.size);
+                    H264Slice si;
+                    if (pps_id >= 0 && pps_id < 256 && haspps264[pps_id]) {
+                        const H264Pps& ps = pps264[pps_id];
+                        const int sid = ps.sps_id;
+                        if (sid >= 0 && sid < 32 && has264[sid] &&
+                            parse_h264_slice(p, u.size, sps264[sid], ps, si)) {
+                            sp.first_slice = (si.first_mb_in_slice == 0) ? 1 : 0;
+                            const int t = si.slice_type % 5;
+                            char ft = (t == 2 || t == 4) ? 'I' : (t == 1 ? 'B' : (t == 3 ? 'S' : 'P'));
+                            if (u.type == 5) ft = 'I';
+                            sp.type = ft;
+                            sp.frame_num = si.frame_num;
+                            sp.poc = si.poc_lsb;
+                        }
+                    }
+                } else {
+                    bool first_seg = true;
+                    const int pps_id = peek_h265_pps_id(p, u.size, h265_is_irap(u.type), first_seg);
+                    sp.first_slice = first_seg ? 1 : 0;
+                    H265Slice si;
+                    if (pps_id >= 0 && pps_id < 64 && haspps265[pps_id]) {
+                        const H265Pps& ps = pps265[pps_id];
+                        const int sid = ps.sps_id;
+                        if (sid >= 0 && sid < 16 && has265[sid] &&
+                            parse_h265_slice(p, u.size, sps265[sid], ps, si)) {
+                            sp.first_slice = si.first_slice_segment ? 1 : 0;
+                            sp.type = (si.slice_type == 2) ? 'I' : (si.slice_type == 0 ? 'B' : 'P');
+                            sp.poc = si.poc_lsb;
+                        }
+                    }
+                    if (h265_is_irap(u.type)) sp.type = 'I';
+                }
+            }
+        };
+
+        if (nth <= 1) {
+            work(0, total);
+        } else {
+            const size_t chunk = (total + static_cast<size_t>(nth) - 1) / static_cast<size_t>(nth);
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(nth));
+            for (int t = 0; t < nth; ++t) {
+                const size_t begin = static_cast<size_t>(t) * chunk;
+                const size_t end = std::min(total, begin + chunk);
+                if (begin >= end) break;
+                pool.emplace_back(work, begin, end);
+            }
+            for (auto& th : pool) th.join();
+        }
+    }
+
     for (size_t i = 0; i < table.nals.size(); ++i) {
         const NalUnit& u = table.nals[i];
-        const uint8_t* p = d + u.off;
         const bool vcl = is_vcl(codec, u.type);
 
         if (!vcl) {
@@ -416,45 +494,12 @@ bool Analysis::run() {
             continue;
         }
 
-        // ---- 解析 slice header，只取每帧第一个 slice 作为代表
-        bool first_slice = false;
-        char ftype = '?';
-        int  fnum = -1;
-        int  fpoc = -1;
-
-        if (codec == Codec::H264) {
-            int pps_id = peek_h264_pps_id(p, u.size);
-            H264Slice si;
-            if (pps_id >= 0 && pps_id < 256 && haspps264[pps_id]) {
-                const H264Pps& ps = pps264[pps_id];
-                const int sid = ps.sps_id;
-                if (sid >= 0 && sid < 32 && has264[sid] &&
-                    parse_h264_slice(p, u.size, sps264[sid], ps, si)) {
-                    first_slice = (si.first_mb_in_slice == 0);
-                    int t = si.slice_type % 5;
-                    ftype = (t == 2 || t == 4) ? 'I' : (t == 1 ? 'B' : (t == 3 ? 'S' : 'P'));
-                    if (u.type == 5) ftype = 'I';
-                    fnum = si.frame_num;
-                    fpoc = si.poc_lsb;
-                }
-            }
-        } else if (codec == Codec::H265) {
-            bool first_seg = true;
-            int pps_id = peek_h265_pps_id(p, u.size, h265_is_irap(u.type), first_seg);
-            first_slice = first_seg;
-            H265Slice si;
-            if (pps_id >= 0 && pps_id < 64 && haspps265[pps_id]) {
-                const H265Pps& ps = pps265[pps_id];
-                const int sid = ps.sps_id;
-                if (sid >= 0 && sid < 16 && has265[sid] &&
-                    parse_h265_slice(p, u.size, sps265[sid], ps, si)) {
-                    first_slice = si.first_slice_segment;
-                    ftype = (si.slice_type == 2) ? 'I' : (si.slice_type == 0 ? 'B' : 'P');
-                    fpoc = si.poc_lsb;
-                }
-            }
-            if (h265_is_irap(u.type)) ftype = 'I';
-        }
+        // 用并行阶段算好的 slice 信息，这里只做 AU 切分
+        const SlicePre& sp = pre[i];
+        const bool first_slice = sp.first_slice != 0;
+        const char ftype = sp.type;
+        const int  fnum = sp.frame_num;
+        const int  fpoc = sp.poc;
 
         if (!frame_open) {
             open_frame(i);
