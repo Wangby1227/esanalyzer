@@ -22,12 +22,17 @@ if not found:
 
 hwnd = found[0]
 u.ShowWindow(hwnd, 9)                       # SW_RESTORE
-# 已知技巧：敲一下 ALT 再 SetForegroundWindow，绕过前台锁
-u.keybd_event(0x12, 0, 0, 0)
+# 前台锁：把自己线程挂到当前前台线程上再抢
+fg = u.GetForegroundWindow()
+fg_tid = u.GetWindowThreadProcessId(fg, None)
+cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+u.AttachThreadInput(cur_tid, fg_tid, True)
 u.SetForegroundWindow(hwnd)
-u.keybd_event(0x12, 0, 2, 0)
+u.SetFocus(hwnd)
 u.BringWindowToTop(hwnd)
-# 置顶再取消置顶，强制跑到最前面
+u.AttachThreadInput(cur_tid, fg_tid, False)
+time.sleep(0.25)
+# 置顶再取消置顶，确保在最前面
 SWP_FLAGS = 0x0001 | 0x0002 | 0x0040
 u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_FLAGS)   # HWND_TOPMOST
 u.SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP_FLAGS)   # HWND_NOTOPMOST

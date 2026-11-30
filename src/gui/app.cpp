@@ -9,6 +9,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <direct.h>
 #include <windows.h>
 #include <commdlg.h>
 #endif
@@ -74,6 +75,7 @@ void App::open_file(const std::string& p) {
     path_utf8 = p;
     selected = -1;
     frame_sel = -1;
+    export_status.clear();
     filter_type = -2;
     filter_dirty = true;
     visible.clear();
@@ -123,6 +125,92 @@ char App::frame_type_of_nal(uint32_t ni) const {
         }
     }
     return '?';
+}
+
+int App::frame_index_of_nal(uint32_t ni) const {
+    if (an.frames.empty()) return -1;
+    size_t lo = 0, hi = an.frames.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const esx::FrameRow& f = an.frames[mid];
+        if (ni < f.nal_idx) {
+            hi = mid;
+        } else if (ni >= f.nal_idx + f.nal_count) {
+            lo = mid + 1;
+        } else {
+            return static_cast<int>(mid);
+        }
+    }
+    return -1;
+}
+
+void App::do_export_frame() {
+    if (selected < 0) { export_status = "先在左侧选中一个 NAL"; return; }
+    const int fi = frame_index_of_nal(static_cast<uint32_t>(selected));
+    if (fi < 0) { export_status = "选中的 NAL 不属于任何帧"; return; }
+
+    const bool h265 = (an.codec == esx::Codec::H265);
+    char def[64];
+    std::snprintf(def, sizeof(def), "frame_%05d", fi);
+    const std::string path = save_file_dialog(
+        h265 ? L"H.265 (*.h265)\0*.h265\0所有文件 (*.*)\0*.*\0"
+             : L"H.264 (*.h264)\0*.h264\0所有文件 (*.*)\0*.*\0",
+        h265 ? L"h265" : L"h264", def);
+    if (path.empty()) return;
+
+    std::string err;
+    if (esx::export_frame(an, static_cast<size_t>(fi), path, err))
+        export_status = "已导出第 " + std::to_string(fi) + " 帧（" +
+                        std::string(1, an.frames[static_cast<size_t>(fi)].type) + "）";
+    else
+        export_status = "导出失败: " + err;
+}
+
+void App::do_export_stream() {
+    const std::string path = save_file_dialog(
+        L"Annex-B (*.h264;*.h265)\0*.h264;*.h265\0所有文件 (*.*)\0*.*\0",
+        (an.codec == esx::Codec::H265) ? L"h265" : L"h264", "stream");
+    if (path.empty()) return;
+
+    uint64_t written = 0;
+    std::string err;
+    if (esx::export_annexb(an.base, an.table, path, written, err))
+        export_status = "已导出 " + human_size(static_cast<double>(written));
+    else
+        export_status = "导出失败: " + err;
+}
+
+void App::do_export_csv() {
+    const std::string path = save_file_dialog(
+        L"CSV (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0", L"csv", "nal_index");
+    if (path.empty()) return;
+    export_status = an.write_csv(path) ? "已导出 NAL 索引 CSV" : "CSV 导出失败";
+}
+
+void App::do_split_frames() {
+    const std::string& p = an.opt.path;
+    const size_t sep = p.find_last_of("/\\");
+    const std::string dir = (sep == std::string::npos) ? std::string(".") : p.substr(0, sep);
+    std::string stem = (sep == std::string::npos) ? p : p.substr(sep + 1);
+    const size_t dot = stem.find_last_of('.');
+    if (dot != std::string::npos) stem = stem.substr(0, dot);
+    const std::string out = dir + "\\" + stem + "_frames";
+    ensure_dir_exists(out);
+
+    const size_t total = an.frames.size();
+    const size_t cnt = std::min<size_t>(total, 500);   // 再多就是海量小文件了
+    const char* ext = (an.codec == esx::Codec::H265) ? "h265" : "h264";
+    size_t ok = 0;
+    std::string err;
+    for (size_t i = 0; i < cnt; ++i) {
+        char name[1024];
+        std::snprintf(name, sizeof(name), "%s\\frame_%05zu.%s", out.c_str(), i, ext);
+        if (!esx::export_frame(an, i, name, err)) break;
+        ++ok;
+    }
+    export_status = "已切分 " + std::to_string(ok) + " 帧";
+    if (cnt < total)
+        export_status += "（共 " + std::to_string(total) + " 帧，只导前 500）";
 }
 
 void App::rebuild_filter() {
@@ -286,6 +374,17 @@ void App::draw_toolbar() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("%s", human_size(static_cast<double>(an.file_size)).c_str());
+
+        // 导出菜单推到右端
+        const float bw = 76.0f;
+        const float remain = ImGui::GetContentRegionAvail().x;
+        if (remain > bw + 8.0f)
+            ImGui::SameLine(ImGui::GetCursorPosX() + remain - bw);
+        else
+            ImGui::SameLine();
+        // 导出入口：切到参数集页，那里有常驻的按钮组（不依赖 popup 定位）
+        if (ImGui::Button("导出", ImVec2(bw, 0))) pending_tab = 1;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("在参数集页底部");
     }
 
     // 第二行：结构化信息
@@ -486,8 +585,7 @@ void App::draw_hex() {
 }
 
 void App::draw_params_tab() {
-    ImGui::BeginChild("##params");
-    if (!an.sps_list.empty()) {
+    ImGui::BeginChild("##params");    if (!an.sps_list.empty()) {
         ImGui::SeparatorText("SPS");
         for (const auto& e : an.sps_list)
             ImGui::Text("SPS#%d   %dx%d   %s   ×%d", e.id, e.width, e.height, e.detail.c_str(), e.count);
@@ -558,6 +656,17 @@ void App::draw_params_tab() {
         }
         ImGui::EndTable();
     }
+
+    ImGui::SeparatorText("导出");
+    if (ImGui::Button("当前帧")) do_export_frame();
+    ImGui::SameLine();
+    if (ImGui::Button("整个码流（Annex-B）")) do_export_stream();
+    ImGui::SameLine();
+    if (ImGui::Button("NAL 索引 CSV")) do_export_csv();
+    ImGui::SameLine();
+    if (ImGui::Button("按帧切分（前 500 帧）")) do_split_frames();
+    if (selected < 0)
+        ImGui::TextDisabled("提示：导出当前帧需要先在左侧选中一个 NAL");
     ImGui::EndChild();
 }
 
@@ -747,9 +856,54 @@ void App::draw_statusbar() {
         ImGui::TextDisabled("%s", buf);
         ImGui::SameLine();
         ImGui::TextDisabled("| %s", status.c_str());
+        if (!export_status.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "| %s", export_status.c_str());
+        }
     } else {
         ImGui::TextDisabled("未加载");
     }
+}
+
+void ensure_dir_exists(const std::string& utf8_path) {
+#ifdef _WIN32
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return;
+    std::wstring w(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, &w[0], wlen);
+    _wmkdir(w.c_str());
+#else
+    (void)utf8_path;
+#endif
+}
+
+std::string save_file_dialog(const wchar_t* filter, const wchar_t* def_ext,
+                             const char* default_name) {
+#ifdef _WIN32
+    wchar_t buf[4096] = {0};
+    if (default_name && *default_name)
+        MultiByteToWideChar(CP_UTF8, 0, default_name, -1, buf, 4096);
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = 4096;
+    ofn.lpstrDefExt = def_ext;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return std::string();
+
+    const int n = WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buf, -1, &s[0], n, nullptr, nullptr);
+    s.resize(static_cast<size_t>(n - 1));
+    return s;
+#else
+    (void)filter; (void)def_ext; (void)default_name;
+    return std::string();
+#endif
 }
 
 std::string open_file_dialog() {

@@ -50,10 +50,10 @@ static void load_fonts() {
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
     builder.AddText(
-        "·×—一不与丢个中仅从件侧偏入全六共内分列创到制前加十参口可吃含告器在均型处备大失"
-        "始字存完容导小左已布帧常平序度建开引录性或所才打扫把拖按排描效数整文断是显有未析"
-        "档正步段没流点率现的码示私移窗类索绘续编缺能致节裸解警记设象败起载辨还进连选部重"
-        "钮锯长集顺齿（），：；");
+        "·×—一不与丢个中于仅从件任何侧偏先入全六共内出分切列创到制前加十参口只可吃含告器"
+        "在均型处备大失始字存完容导小属左已布帧常平序底度建开引当录性或所才打扫把拖按排描"
+        "提效数整文断是显有未析档正步段没流点率现的码示私移窗第类索绘续编缺能致节裸要解警"
+        "记设象败起载辨还进连选部重钮锯长集需页顺齿（），：；");
     g_cjk_ranges.clear();
     builder.BuildRanges(&g_cjk_ranges);
 
