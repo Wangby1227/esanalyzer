@@ -386,4 +386,285 @@ bool demux_ts(const uint8_t* d, size_t n, std::vector<uint8_t>& es, Codec& codec
     return true;
 }
 
+// ---------------------------------------------------------------- Matroska
+namespace {
+
+constexpr uint64_t ID_EBML          = 0x1A45DFA3ull;
+constexpr uint64_t ID_SEGMENT       = 0x18538067ull;
+constexpr uint64_t ID_TRACKS        = 0x1654AE6Bull;
+constexpr uint64_t ID_TRACKENTRY    = 0xAEull;
+constexpr uint64_t ID_TRACKNUM      = 0xD7ull;
+constexpr uint64_t ID_TRACKTYPE     = 0x83ull;
+constexpr uint64_t ID_CODECID       = 0x86ull;
+constexpr uint64_t ID_CODECPRIVATE  = 0x63A2ull;
+constexpr uint64_t ID_CLUSTER       = 0x1F43B675ull;
+constexpr uint64_t ID_SIMPLEBLOCK   = 0xA3ull;
+constexpr uint64_t ID_BLOCKGROUP    = 0xA0ull;
+constexpr uint64_t ID_BLOCK         = 0xA1ull;
+
+// EBML 变长整数：长度由首字节前导零个数决定。ID 保留 marker，长度去掉 marker
+uint64_t ebml_vint(const uint8_t* p, size_t n, int* len, bool keep_marker) {
+    *len = 0;
+    if (!p || n == 0 || p[0] == 0) return 0;
+    int l = 1;
+    uint8_t mask = 0x80;
+    while (l <= 8 && !(p[0] & mask)) { mask >>= 1; ++l; }
+    if (l > 8) return 0;
+    uint64_t v = keep_marker ? p[0] : static_cast<uint64_t>(p[0] & (mask - 1));
+    for (int i = 1; i < l; ++i) {
+        if (static_cast<size_t>(i) >= n) return 0;
+        v = (v << 8) | p[i];
+    }
+    *len = l;
+    return v;
+}
+
+struct Ebml {
+    uint64_t id = 0;
+    uint64_t size = 0;
+    size_t   data = 0;
+};
+
+bool next_elem(const uint8_t* d, size_t limit, size_t& pos, Ebml& e) {
+    if (pos >= limit) return false;
+    int il = 0;
+    const uint64_t id = ebml_vint(d + pos, limit - pos, &il, true);
+    if (il == 0) return false;
+    int sl = 0;
+    const uint64_t size = ebml_vint(d + pos + il, limit - pos - il, &sl, false);
+    if (sl == 0) return false;
+
+    const size_t data = pos + static_cast<size_t>(il + sl);
+    if (data > limit) return false;
+    const uint64_t unknown = (1ull << (7 * sl)) - 1;   // 全 1 = 未知长度
+    e.id = id;
+    e.data = data;
+    if (size == unknown) {
+        e.size = limit - data;                          // 直播流常见：吃到父容器末尾
+        pos = limit;
+    } else {
+        e.size = (size > limit - data) ? (limit - data) : size;
+        pos = data + static_cast<size_t>(e.size);
+    }
+    return true;
+}
+
+uint64_t be_n(const uint8_t* p, int n) {
+    uint64_t v = 0;
+    for (int i = 0; i < n; ++i) v = (v << 8) | p[i];
+    return v;
+}
+
+// SimpleBlock / Block 的负载是 AVCC 长度前缀的 NAL
+void mkv_block_nals(const uint8_t* d, size_t blk_off, size_t blk_size, int track,
+                    int length_size, Codec codec, NalTable& out, int& skipped_lacing) {
+    if (blk_size < 4) return;
+    int il = 0;
+    const uint64_t tn = ebml_vint(d + blk_off, blk_size, &il, false);
+    if (il == 0 || static_cast<int>(tn) != track) return;
+
+    size_t p = blk_off + static_cast<size_t>(il) + 2;   // 跳过 track number 和 2 字节时码
+    if (p >= blk_off + blk_size) return;
+    const uint8_t flags = d[p++];
+    if ((flags & 0x06) != 0) { ++skipped_lacing; return; }   // 带 lacing 的块先跳过
+
+    const size_t end = blk_off + blk_size;
+    while (p + static_cast<size_t>(length_size) <= end) {
+        uint32_t nl = 0;
+        for (int b = 0; b < length_size; ++b) nl = (nl << 8) | d[p + b];
+        p += static_cast<size_t>(length_size);
+        if (nl == 0 || p + nl > end) break;
+        NalUnit u{};
+        u.off = p;
+        u.size = nl;
+        u.h0 = d[p];
+        if (codec == Codec::H264) {
+            u.type = d[p] & 0x1F;
+        } else {
+            if (nl < 2) break;
+            u.h1 = d[p + 1];
+            u.type = (d[p] >> 1) & 0x3F;
+        }
+        u.sc_len = static_cast<uint8_t>(length_size);
+        out.nals.push_back(u);
+        p += nl;
+    }
+}
+
+} // namespace
+
+bool demux_matroska(const uint8_t* d, size_t n, NalTable& out, Codec& codec, std::string& err) {
+    codec = Codec::Unknown;
+    size_t pos = 0;
+    Ebml e;
+
+    if (!next_elem(d, n, pos, e) || e.id != ID_EBML) {
+        err = "not an EBML/Matroska file";
+        return false;
+    }
+
+    // 顶层找 Segment
+    pos = e.data + static_cast<size_t>(e.size);
+    Ebml seg{};
+    bool have_seg = false;
+    while (pos < n) {
+        if (!next_elem(d, n, pos, e)) break;
+        if (e.id == ID_SEGMENT) { seg = e; have_seg = true; break; }
+    }
+    if (!have_seg) { err = "Segment element not found"; return false; }
+
+    const size_t seg_end = seg.data + static_cast<size_t>(seg.size);
+
+    // 第一遍：找视频轨，取 CodecPrivate（avcC / hvcC）
+    int track = -1;
+    const uint8_t* cfg = nullptr;
+    size_t cfg_len = 0;
+    {
+        size_t p = seg.data;
+        while (p < seg_end && track < 0) {
+            Ebml ch;
+            if (!next_elem(d, seg_end, p, ch)) break;
+            if (ch.id != ID_TRACKS) continue;
+
+            size_t tp = ch.data;
+            const size_t tend = ch.data + static_cast<size_t>(ch.size);
+            while (tp < tend) {
+                Ebml te;
+                if (!next_elem(d, tend, tp, te)) break;
+                if (te.id != ID_TRACKENTRY) continue;
+
+                int tnum = -1, ttype = 0;
+                Codec c = Codec::Unknown;
+                const uint8_t* cp = nullptr;
+                size_t cplen = 0;
+                size_t fp = te.data;
+                const size_t fend = te.data + static_cast<size_t>(te.size);
+                while (fp < fend) {
+                    Ebml f;
+                    if (!next_elem(d, fend, fp, f)) break;
+                    if (f.id == ID_TRACKNUM) {
+                        tnum = static_cast<int>(be_n(d + f.data, static_cast<int>(f.size)));
+                    } else if (f.id == ID_TRACKTYPE) {
+                        ttype = static_cast<int>(be_n(d + f.data, static_cast<int>(f.size)));
+                    } else if (f.id == ID_CODECID) {
+                        const std::string idstr(reinterpret_cast<const char*>(d + f.data), static_cast<size_t>(f.size));
+                        if (idstr == "V_MPEG4/ISO/AVC") c = Codec::H264;
+                        else if (idstr == "V_MPEGH/ISO/HEVC") c = Codec::H265;
+                    } else if (f.id == ID_CODECPRIVATE) {
+                        cp = d + f.data;
+                        cplen = static_cast<size_t>(f.size);
+                    }
+                }
+                if (ttype == 1 && c != Codec::Unknown) {
+                    track = tnum;
+                    codec = c;
+                    cfg = cp;
+                    cfg_len = cplen;
+                    break;
+                }
+            }
+        }
+    }
+    if (track < 0) { err = "no H.264/H.265 video track in Matroska"; return false; }
+
+    // 从 CodecPrivate 里取参数集，插到索引最前面
+    int length_size = 4;
+    if (cfg && cfg_len >= 7) {
+        if (codec == Codec::H264) {
+            length_size = (cfg[4] & 0x03) + 1;
+            const int num_sps = cfg[5] & 0x1F;
+            size_t q = 6;
+            auto add = [&](const uint8_t* p, uint32_t len, int type) {
+                if (!p || !len) return;
+                NalUnit u{};
+                u.off = static_cast<uint64_t>(p - d);
+                u.size = len;
+                u.type = static_cast<uint8_t>(type);
+                u.h0 = p[0];
+                u.h1 = len > 1 ? p[1] : 0;
+                u.sc_len = 4;
+                out.nals.push_back(u);
+            };
+            for (int i = 0; i < num_sps && q + 2 <= cfg_len; ++i) {
+                const uint32_t len = (cfg[q] << 8) | cfg[q + 1];
+                q += 2;
+                if (q + len > cfg_len) break;
+                add(cfg + q, len, 7);
+                q += len;
+            }
+            if (q < cfg_len) {
+                const int num_pps = cfg[q++];
+                for (int i = 0; i < num_pps && q + 2 <= cfg_len; ++i) {
+                    const uint32_t len = (cfg[q] << 8) | cfg[q + 1];
+                    q += 2;
+                    if (q + len > cfg_len) break;
+                    add(cfg + q, len, 8);
+                    q += len;
+                }
+            }
+        } else if (cfg_len >= 23) {
+            length_size = (cfg[21] & 0x03) + 1;
+            const int num_arrays = cfg[22];
+            size_t q = 23;
+            for (int i = 0; i < num_arrays && q + 3 <= cfg_len; ++i) {
+                const int nal_type = cfg[q] & 0x3F;
+                const int num = (cfg[q + 1] << 8) | cfg[q + 2];
+                q += 3;
+                for (int j = 0; j < num && q + 2 <= cfg_len; ++j) {
+                    const uint32_t len = (cfg[q] << 8) | cfg[q + 1];
+                    q += 2;
+                    if (q + len > cfg_len) break;
+                    if (nal_type == 32 || nal_type == 33 || nal_type == 34) {
+                        NalUnit u{};
+                        u.off = static_cast<uint64_t>((cfg + q) - d);
+                        u.size = len;
+                        u.type = static_cast<uint8_t>(nal_type);
+                        u.h0 = cfg[q];
+                        u.h1 = len > 1 ? cfg[q + 1] : 0;
+                        u.sc_len = 4;
+                        out.nals.push_back(u);
+                    }
+                    q += len;
+                }
+            }
+        }
+    }
+
+    // 第二遍：遍历 Cluster 里的块
+    int skipped_lacing = 0;
+    size_t p = seg.data;
+    while (p < seg_end) {
+        Ebml ch;
+        if (!next_elem(d, seg_end, p, ch)) break;
+        if (ch.id != ID_CLUSTER) continue;
+
+        size_t cp = ch.data;
+        const size_t cend = ch.data + static_cast<size_t>(ch.size);
+        while (cp < cend) {
+            Ebml blk;
+            if (!next_elem(d, cend, cp, blk)) break;
+            if (blk.id == ID_SIMPLEBLOCK) {
+                mkv_block_nals(d, blk.data, static_cast<size_t>(blk.size), track,
+                               length_size, codec, out, skipped_lacing);
+            } else if (blk.id == ID_BLOCKGROUP) {
+                size_t bp = blk.data;
+                const size_t bend = blk.data + static_cast<size_t>(blk.size);
+                while (bp < bend) {
+                    Ebml b2;
+                    if (!next_elem(d, bend, bp, b2)) break;
+                    if (b2.id == ID_BLOCK)
+                        mkv_block_nals(d, b2.data, static_cast<size_t>(b2.size), track,
+                                       length_size, codec, out, skipped_lacing);
+                }
+            }
+        }
+    }
+
+    if (out.nals.empty()) { err = "no video block in Matroska"; return false; }
+    out.format = StreamFormat::Avcc;
+    out.avcc_length_size = length_size;
+    (void)skipped_lacing;
+    return true;
+}
+
 } // namespace esx

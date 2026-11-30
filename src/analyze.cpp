@@ -135,8 +135,18 @@ bool Analysis::run() {
         ts_demux_ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0).count();
     } else if (container == Container::Matroska) {
-        std::fprintf(stderr, "error: Matroska is not supported yet, please extract the elementary stream first\n");
-        return false;
+        const auto t0 = std::chrono::steady_clock::now();
+        Codec c = Codec::Unknown;
+        if (!demux_matroska(mf.data, mf.size, table, c, err)) {
+            std::fprintf(stderr, "error: %s (Matroska)\n", err.c_str());
+            return false;
+        }
+        codec = c;
+        table.codec = codec;
+        table.scanned_bytes = mf.size;
+        table.scan_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t0).count();
+        indexed = true;
     }
 
     if (codec == Codec::Unknown) {

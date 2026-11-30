@@ -20,4 +20,7 @@ bool demux_mp4(const uint8_t* d, size_t n, NalTable& out, Codec& codec, std::str
 // MPEG-TS：必须拷贝（PES 头要剥掉），ES 写进 es
 bool demux_ts(const uint8_t* d, size_t n, std::vector<uint8_t>& es, Codec& codec, std::string& err);
 
+// Matroska / WebM：零拷贝，直接按 SimpleBlock 建 NAL 索引
+bool demux_matroska(const uint8_t* d, size_t n, NalTable& out, Codec& codec, std::string& err);
+
 } // namespace esx

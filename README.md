@@ -25,9 +25,13 @@ H.264 / H.265 码流分析器。**一个 exe，双击就能用**，不用装任�
 | 裸流 AVCC（长度前缀，4/2/1 字节） | ✓ | ✓ |
 | MP4 / ISO-BMFF | ✓ | ✓ |
 | MPEG-TS | ✓ | ✓ |
-| Matroska | 只识别，提示先抽流 | |
+| Matroska / WebM | ✓ | ✓ |
 
 容器自动探测：`ftyp/moov` box、`0x47` 同步字节、EBML 魔数。
+
+- **MP4**：按 sample table 零拷贝建索引，参数集从 `avcC`/`hvcC` 取
+- **TS**：解 PAT/PMT 找视频 PID，剥 PES 头拼 ES（必须拷贝，但只拷视频数据）
+- **Matroska**：EBML 解析，从 `CodecPrivate` 取参数集，按 `SimpleBlock` 提取帧；零拷贝
 
 ## 设计取舍
 
@@ -168,6 +172,8 @@ AVCC 的判定要求**整条流被完整切分且每条长度字段都落在合�
   跟文件里的字节对得上；选中 SEI 直接在顶部解析出 payload
 - **参数集页**：SPS/PPS 详情、SEI 汇总、帧连续性、告警、类型分布
 - **帧页**：帧大小波形（带网格和刻度）+ POC 曲线 + 帧表，点波形任意位置弹出该帧信息
+- **导出**：顶部"导出"按钮跳到参数集页，底部四个按钮——导出当前帧（需先选 NAL）、
+  整个码流（Annex-B）、NAL 索引 CSV、按帧切分（前 500 帧，输出到源文件旁的 `<名字>_frames/`）
 - 快捷键 `Ctrl+O` 打开文件
 
 ### 中文字形
@@ -199,6 +205,8 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=25 -t 4 -c:v libx264 -f mpegts te
 | MP4（H.265） | 111 NAL / 100 帧 |
 | TS（H.264） | 1.30 MiB -> 1.25 MiB ES，100 帧 |
 | TS（H.265） | 607 KB -> 561 KB ES，75 帧 |
+| MKV（H.264） | 103 NAL / 100 帧，I=2 P=47 B=51，GOP 50 |
+| MKV（H.265） | 78 NAL / 75 帧，I=2 P=18 B=55 |
 | 分辨率切换流 | 报 `2 parameter set change(s): 1280x720 -> 640x480` |
 | 删一帧的流 | 报 `1 frame gap(s) detected via frame_num` |
 | 4 slices/帧的 H.265 | 308 NAL 正确合并成 75 帧 |
@@ -216,18 +224,18 @@ WorkingSet（2.39 GiB 全算），但那是可回收的共享内存。
 - [x] 参数集解析：SPS/PPS/VPS（分辨率、profile/level、位深、fps、CTB 尺寸）
 - [x] slice header 到 POC，AU 切分，I/P/B 统计，GOP 统计
 - [x] SEI 解析：payload 类型、`user_data_unregistered` 文本、HDR 元数据
-- [x] MP4（零拷贝 sample table）与 MPEG-TS 解封装
+- [x] MP4（零拷贝 sample table）、MPEG-TS、Matroska（EBML）解封装
 - [x] 帧连续性检测：H.264 走 frame_num，H.265 走 POC 排序
 - [x] 异常检测：伪起始码、首部垃圾、超大 NAL、无关键帧、无 timing、帧断点、参数集变化
-- [x] 导出规范化 Annex-B、按帧切分、CSV、NAL 十六进制
-- [x] 双流结构对比（参数集 + 逐帧类型/大小）
+- [x] GUI 内导出：当前帧、整个码流（Annex-B）、NAL 索引 CSV、按帧切分
+- [x] 双流结构对比（参数集 + 逐帧类型/大小）—— 走 CLI
 - [x] GUI：可拖动分栏、虚拟列表、类型着色、hex、SEI 内联解析、帧波形 + POC
 
 ## 待办
 
-- [ ] Matroska 解封装
-- [ ] TS 多节目、PAT/PMT 跨包
-- [ ] 把 CLI 的导出/切帧能力搬进 GUI
+暂无。有需要再加：
+- TS 多节目选择（现在取第一个视频流）
+- Matroska 的 lacing（一帧多 block 的封装方式，视频流基本不用）
 
 ## 已知边界
 
@@ -237,6 +245,8 @@ WorkingSet（2.39 GiB 全算），但那是可回收的共享内存。
   frame_num，只能按 GOP 分组把 POC 排序看步长——当 POC 位数不足（x264 60 帧 GOP 只给
   6 bit）会在 GOP 内回绕，重复值会把缺口掩盖，这种情况下可能漏检。
 - 参数集只保留每个 id 的**第一份**，中途变化只做告警。
+- TS 取**第一个**视频流；多节目只认第一个含视频的节目。
+- Matroska 不处理 lacing（视频流一般不用）；带 lacing 的块会被跳过。
 - H.265 的多 slice 帧按 `first_slice_segment_in_pic_flag` 合并（4 slices/帧实测正确），
   没有单独区分 dependent slice segment。
 - GUI 需要 D3D11；`d3dcompiler_47.dll` 在 Win10 自带，更老的系统需要单独装。
