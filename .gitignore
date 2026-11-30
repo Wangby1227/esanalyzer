@@ -20,6 +20,9 @@ test/*.h264
 test/*.h265
 test/*.mp4
 test/*.ts
+test/*.mpg
+test/*.vob
+test/*.mkv
 test/*.obu
 test/*.png
 test/frames/

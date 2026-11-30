@@ -1,8 +1,16 @@
 # esanalyzer
 
+[![build](https://github.com/Wangby1227/esanalyzer/actions/workflows/build.yml/badge.svg)](https://github.com/Wangby1227/esanalyzer/actions/workflows/build.yml)
+
 H.264 / H.265 码流分析器。**一个 exe，双击就能用**，不需要安装任何东西。
 
 ![icon](docs/icon.png)
+
+## 下载
+
+不想自己编译的话，去 [Releases](https://github.com/Wangby1227/esanalyzer/releases) 下载
+`esanalyzer-gui.exe`，或者点 [Actions](https://github.com/Wangby1227/esanalyzer/actions)
+里最新一次构建的 artifact。
 
 ## 能打开什么
 
@@ -10,8 +18,9 @@ H.264 / H.265 码流分析器。**一个 exe，双击就能用**，不需要安�
 |---|---|
 | `.h264` `.264` `.avc` `.h265` `.265` `.hevc` | 裸流，Annex-B 起始码或 AVCC 长度前缀都能自动识别 |
 | `.mp4` | MP4 / ISO-BMFF |
-| `.ts` | MPEG-TS |
+| `.ts` | MPEG-TS（传输流，直播/摄像机录像常见） |
 | `.mkv` | Matroska / WebM |
+| `.mpg` `.mpeg` `.vob` `.ps` | MPEG-PS（节目流，DVD / 老式录像） |
 
 容器格式自动判断，不用选。
 

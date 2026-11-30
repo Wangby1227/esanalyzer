@@ -135,6 +135,20 @@ bool Analysis::run() {
         base_size = dsize;
         ts_demux_ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0).count();
+    } else if (container == Container::MpegPs) {
+        const auto t0 = std::chrono::steady_clock::now();
+        Codec c = Codec::Unknown;
+        if (!demux_ps(mf.data, mf.size, es_buf, c, err)) {
+            std::fprintf(stderr, "error: %s (MPEG-PS)\n", err.c_str());
+            return false;
+        }
+        codec = c;
+        d = es_buf.data();
+        dsize = es_buf.size();
+        base = d;
+        base_size = dsize;
+        ts_demux_ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0).count();
     } else if (container == Container::Matroska) {
         const auto t0 = std::chrono::steady_clock::now();
         Codec c = Codec::Unknown;

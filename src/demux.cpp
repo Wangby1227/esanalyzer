@@ -74,6 +74,7 @@ const char* container_name(Container c) {
         case Container::Mp4:    return "MP4 / ISO-BMFF";
         case Container::MpegTs: return "MPEG-TS";
         case Container::Matroska: return "Matroska";
+        case Container::MpegPs: return "MPEG-PS";
         default: return "raw elementary stream";
     }
 }
@@ -87,6 +88,14 @@ Container probe_container(const uint8_t* d, size_t n) {
     if (d[0] == 0x47 && n >= 189 && d[188] == 0x47) return Container::MpegTs;
     if (d[0] == 0x1A && d[1] == 0x45 && d[2] == 0xDF && d[3] == 0xA3)
         return Container::Matroska;
+    // MPEG-PS：pack header 00 00 01 BA，或者直接以视频 PES(0xE0-0xEF) 开头。
+    // 后者不会和裸流混淆——0xE0 起头的 NAL 的 forbidden_zero_bit 是 1，本来就非法
+    if (d[0] == 0x00 && d[1] == 0x00 && d[2] == 0x01) {
+        const uint8_t sid = d[3];
+        if (sid == 0xBA) return Container::MpegPs;
+        if (sid >= 0xE0 && sid <= 0xEF && n >= 9 && (d[6] & 0xC0) == 0x80)
+            return Container::MpegPs;
+    }
     return Container::Raw;
 }
 
@@ -664,6 +673,102 @@ bool demux_matroska(const uint8_t* d, size_t n, NalTable& out, Codec& codec, std
     out.format = StreamFormat::Avcc;
     out.avcc_length_size = length_size;
     (void)skipped_lacing;
+    return true;
+}
+
+// ---------------------------------------------------------------- MPEG-PS
+namespace {
+
+// 从拼好的 ES 头几个 start code 判断编码
+Codec sniff_es_codec(const uint8_t* d, size_t n) {
+    const size_t limit = std::min<size_t>(n, 256 * 1024);
+    int h264 = 0, h265 = 0;
+    for (size_t i = 0; i + 4 < limit; ++i) {
+        if (d[i] != 0 || d[i + 1] != 0 || d[i + 2] != 1) continue;
+        const uint8_t b = d[i + 3];
+        const int t264 = b & 0x1F;
+        if (t264 == 7 || t264 == 8) ++h264;                  // SPS / PPS
+        const int t265 = (b >> 1) & 0x3F;
+        if (t265 == 32 || t265 == 33 || t265 == 34) ++h265;  // VPS / SPS / PPS
+        if (h264 || h265) break;
+    }
+    if (h265 > h264) return Codec::H265;
+    if (h264 > h265) return Codec::H264;
+    return Codec::Unknown;
+}
+
+} // namespace
+
+bool demux_ps(const uint8_t* d, size_t n, std::vector<uint8_t>& es, Codec& codec, std::string& err) {
+    codec = Codec::Unknown;
+    es.clear();
+    es.reserve(n / 2);
+
+    size_t pos = 0;
+    int video_pes = 0;
+
+    while (pos + 6 <= n) {
+        const void* hit = std::memchr(d + pos + 2, 0x01, n - pos - 2);
+        if (!hit) break;
+        const size_t at = static_cast<size_t>(static_cast<const uint8_t*>(hit) - d);
+        if (at < 2 || d[at - 2] != 0 || d[at - 1] != 0) { pos = at + 1; continue; }
+
+        pos = at - 2;
+        const uint8_t sid = d[pos + 3];
+
+        if (sid == 0xBA) {                          // pack header
+            // MPEG-2 的 pack 是 14 字节（'01' 标记），MPEG-1 是 12 字节
+            pos += ((d[pos + 4] & 0xC0) == 0x40) ? 14 : 12;
+            continue;
+        }
+        if (sid == 0xB9) { pos += 4; continue; }    // program end
+        if (sid == 0xBB || sid == 0xBE || sid == 0xBF) {   // system header / padding
+            const size_t len = (d[pos + 4] << 8) | d[pos + 5];
+            pos += 6 + len;
+            continue;
+        }
+
+        // PES packet
+        const size_t len = (d[pos + 4] << 8) | d[pos + 5];
+        size_t hdr = 6;
+        if (pos + 9 <= n && (d[pos + 6] & 0xC0) == 0x80) hdr = 9 + d[pos + 8];
+        if (pos + hdr > n) break;
+
+        size_t payload_end;
+        if (len > 0) {
+            payload_end = std::min(n, pos + 6 + len);
+        } else {
+            // 视频 PES 常写成"长度 0 = 到下一个包"。注意不能用普通 00 00 01 定位 ——
+            // ES 里满都是起始码，只有 0xBA/0xB9/0xE0-0xEF 才是包边界
+            payload_end = n;
+            size_t scan = pos + hdr;
+            while (scan + 4 <= n) {
+                const void* h2 = std::memchr(d + scan + 2, 0x01, n - scan - 2);
+                if (!h2) break;
+                const size_t a2 = static_cast<size_t>(static_cast<const uint8_t*>(h2) - d);
+                if (a2 >= 2 && d[a2 - 2] == 0 && d[a2 - 1] == 0) {
+                    const uint8_t s2 = d[a2 + 1];
+                    if (s2 == 0xBA || s2 == 0xB9 || (s2 >= 0xE0 && s2 <= 0xEF)) {
+                        payload_end = a2 - 2;
+                        break;
+                    }
+                }
+                scan = a2 + 1;
+            }
+        }
+
+        if (sid >= 0xE0 && sid <= 0xEF && payload_end > pos + hdr) {
+            es.insert(es.end(), d + pos + hdr, d + payload_end);
+            ++video_pes;
+        }
+        if (payload_end <= pos) { ++pos; continue; }   // 防死循环
+        pos = payload_end;
+    }
+
+    if (video_pes == 0) { err = "no video PES packet found"; return false; }
+
+    codec = sniff_es_codec(es.data(), es.size());
+    if (codec == Codec::Unknown) { err = "video stream is not H.264/H.265"; return false; }
     return true;
 }
 

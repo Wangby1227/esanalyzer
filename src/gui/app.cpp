@@ -913,7 +913,10 @@ std::string open_file_dialog() {
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = GetActiveWindow();
     ofn.lpstrFilter =
-        L"码流文件 (*.h264;*.h265;*.264;*.265;*.hevc;*.avc;*.bin)\0*.h264;*.h265;*.264;*.265;*.hevc;*.avc;*.bin\0"
+        L"码流 / 容器 (*.h264;*.h265;*.mp4;*.ts;*.mkv;*.mpg;*.vob;*.ps)\0"
+        L"*.h264;*.h265;*.264;*.265;*.hevc;*.avc;*.mp4;*.ts;*.mkv;*.mpg;*.mpeg;*.vob;*.ps;*.bin\0"
+        L"裸流 (*.h264;*.h265;*.264;*.265;*.hevc;*.avc;*.bin)\0"
+        L"*.h264;*.h265;*.264;*.265;*.hevc;*.avc;*.bin\0"
         L"所有文件 (*.*)\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = 4096;
