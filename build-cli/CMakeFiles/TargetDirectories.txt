@@ -1,6 +1,0 @@
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/esx.dir
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/esanalyzer.dir
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/imgui.dir
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/esanalyzer-gui.dir
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/edit_cache.dir
-C:/Users/Administrator/WorkBuddy/2026-11-30-13-41-24/esanalyzer/build-cli/CMakeFiles/rebuild_cache.dir
