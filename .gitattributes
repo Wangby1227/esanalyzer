@@ -1,0 +1,8 @@
+# 统一按文本处理，检出时用平台默认行尾
+* text=auto
+
+*.h264 binary
+*.h265 binary
+*.mp4 binary
+*.ts binary
+*.ico binary

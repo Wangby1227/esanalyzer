@@ -1,0 +1,31 @@
+# 构建产物
+build/
+*.exe
+*.obj
+*.o
+*.a
+*.pdb
+*.ilk
+
+# IDE
+.vscode/
+.idea/
+*.user
+
+# 项目元数据
+.workbuddy/
+
+# 测试样本：体积大，用 README 里的 ffmpeg 命令重新生成
+test/*.h264
+test/*.h265
+test/*.mp4
+test/*.ts
+test/*.obu
+test/*.png
+test/frames/
+
+# ImGui 上游带的示例和文档，编译不需要
+third_party/imgui/examples/
+third_party/imgui/docs/
+third_party/imgui/misc/
+third_party/imgui/.github/
