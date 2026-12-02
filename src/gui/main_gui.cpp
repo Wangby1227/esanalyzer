@@ -19,58 +19,6 @@ static bool                    g_SwapChainOccluded = false;
 static UINT                    g_ResizeWidth = 0;
 static UINT                    g_ResizeHeight = 0;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
-
-// ---------------------------------------------------------------- 预览纹理
-// 预览帧用：尺寸不变就复用，内容每次覆盖（B8G8R8A8 正好对应 BGRA）
-namespace gui {
-ImTextureID gui_upload_texture(const void* bgra, int w, int h) {
-    static ID3D11Texture2D* tex = nullptr;
-    static ID3D11ShaderResourceView* srv = nullptr;
-    static int tw = 0, th = 0;
-
-    if (!g_pd3dDevice || !bgra || w <= 0 || h <= 0) return 0;
-
-    if (!tex || tw != w || th != h) {
-        if (srv) { srv->Release(); srv = nullptr; }
-        if (tex) { tex->Release(); tex = nullptr; }
-
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width = static_cast<UINT>(w);
-        d.Height = static_cast<UINT>(h);
-        d.MipLevels = 1;
-        d.ArraySize = 1;
-        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_DYNAMIC;
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_pd3dDevice->CreateTexture2D(&d, nullptr, &tex))) { tex = nullptr; return 0; }
-
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-        sd.Format = d.Format;
-        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        sd.Texture2D.MipLevels = 1;
-        if (FAILED(g_pd3dDevice->CreateShaderResourceView(tex, &sd, &srv))) {
-            tex->Release(); tex = nullptr; srv = nullptr;
-            return 0;
-        }
-        tw = w;
-        th = h;
-    }
-
-    D3D11_MAPPED_SUBRESOURCE ms{};
-    if (FAILED(g_pd3dDeviceContext->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
-        return (ImTextureID)(uintptr_t)srv;
-
-    const uint8_t* src = static_cast<const uint8_t*>(bgra);
-    for (int y = 0; y < h; ++y)
-        std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
-                    src + static_cast<size_t>(y) * static_cast<size_t>(w) * 4,
-                    static_cast<size_t>(w) * 4);
-    g_pd3dDeviceContext->Unmap(tex, 0);
-    return (ImTextureID)(uintptr_t)srv;
-}
-} // namespace gui
 static gui::App*               g_app = nullptr;
 
 static bool  CreateDeviceD3D(HWND hWnd);
@@ -213,7 +161,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                     if (t == "hex") app.pending_tab = 0;
                     else if (t == "params") app.pending_tab = 1;
                     else if (t == "frames") app.pending_tab = 2;
-                    else if (t == "preview") app.pending_tab = 3;
                 } else if (!a.empty() && a[0] != '-') {
                     app.open_file(a);
                 }

@@ -59,7 +59,7 @@ H.264 / H.265 码流分析器。**一个 exe，双击就能用**，不需要安�
 - 顶部下拉可以只看某种类型
 - 中间的竖线**可以拖动**，左右比例随你
 
-## 四个页签
+## 三个页签
 
 ### 十六进制
 
@@ -82,16 +82,7 @@ H.264 / H.265 码流分析器。**一个 exe，双击就能用**，不需要安�
 - **POC 曲线**：看参考结构是否正常
 - 帧表：点一行跳到对应的 NAL
 
-### 预览
-
-选中任意一个 NAL，右边直接**显示它所属那一帧的画面**。
-
-- 从该帧前面最近的 IDR 开始解码，所以花屏、马赛克、丢块一眼能看出来
-- 按 **← →** 逐帧步进，连按就是慢放
-- H.264 和 H.265 都支持
-
-> 预览需要 FFmpeg 解码器。Release 里的版本已经带上；自己编译的话见下面的说明。
-> 不含解码器的构建也能正常分析，只是这个页签会提示未启用。
+用 **← →** 可以逐帧步进，选中会跟着走。
 
 ## 导出
 
@@ -129,34 +120,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
 cmake --build build
 ```
 
-这样编出来的是**不含帧预览**的版本（约 1.7 MB），分析功能完整。
+产物是 `build/esanalyzer-gui.exe`，单文件约 1.7 MB，可以直接拷给别人。
 
-要带预览，需要一份**静态编译的 FFmpeg**（只要 h264/hevc 解码器）：
-
-```bash
-./configure --prefix=/d/develop/ffmpeg-min \
-  --enable-static --disable-shared --disable-everything --disable-autodetect \
-  --enable-decoder=h264 --enable-decoder=hevc \
-  --enable-parser=h264 --enable-parser=hevc \
-  --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
-  --disable-swscale --disable-swresample --disable-network \
-  --disable-encoders --disable-muxers --disable-demuxers --disable-bsfs \
-  --disable-indevs --disable-outdevs --disable-postproc --disable-debug
-make -j8 && make install
-```
-
-然后配置时指过去：
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=C:/msys64/mingw64/bin/g++.exe \
-  -DFFMPEG_ROOT=D:/develop/ffmpeg-min
-```
-
-exe 会从 1.7 MB 涨到约 5 MB，仍然是**单文件**，不用带 DLL。
-
-> 用 MSYS2 的 `pacman -S mingw-w64-x86_64-ffmpeg` 装的库不行：那是全功能版本，
-> 静态链接会拖进 aom/x264/x265/dav1d 一堆依赖。必须自己编裁剪版。
+需要 MinGW-w64（g++ 13 以上）。想额外要命令行工具就加 `-DBUILD_CLI=ON`。
 
 ## 说明
 

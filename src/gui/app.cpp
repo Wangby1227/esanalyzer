@@ -76,11 +76,6 @@ void App::open_file(const std::string& p) {
     selected = -1;
     frame_sel = -1;
     export_status.clear();
-    // 预览缓存跟着作废（解码器状态、纹理、已解帧号）
-    previewer.reset();
-    preview_frame = -1;
-    preview_tex = 0;
-    preview_err.clear();
     filter_type = -2;
     filter_dirty = true;
     visible.clear();
@@ -511,12 +506,11 @@ void App::draw_detail() {
         return;
     }
     if (ImGui::BeginTabBar("##dt")) {
-        ImGuiTabItemFlags f[4] = {0, 0, 0, 0};
-        if (pending_tab >= 0 && pending_tab < 4) f[pending_tab] = ImGuiTabItemFlags_SetSelected;
+        ImGuiTabItemFlags f[3] = {0, 0, 0};
+        if (pending_tab >= 0 && pending_tab < 3) f[pending_tab] = ImGuiTabItemFlags_SetSelected;
         if (ImGui::BeginTabItem("十六进制", nullptr, f[0])) { draw_hex(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("参数集", nullptr, f[1])) { draw_params_tab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("帧", nullptr, f[2])) { draw_frames_tab(); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("预览", nullptr, f[3])) { draw_preview(); ImGui::EndTabItem(); }
         pending_tab = -1;
         ImGui::EndTabBar();
     }
@@ -606,78 +600,6 @@ void App::step_frame(int dir) {
     const int last = static_cast<int>(an.frames.size()) - 1;
     if (fi > last) fi = last;
     selected = static_cast<int>(an.frames[static_cast<size_t>(fi)].nal_idx);
-    preview_frame = -1;      // 强制重解
-}
-
-void App::draw_preview() {
-    if (!esx::preview_supported()) {
-        ImGui::Dummy(ImVec2(0, 60));
-        center_text("这个构建没有启用帧预览");
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.50f, 0.50f, 0.55f, 1.0f));
-        center_text("编译时加 -DFFMPEG_ROOT=<静态 FFmpeg 目录> 即可开启");
-        ImGui::PopStyleColor();
-        return;
-    }
-
-    if (selected < 0) {
-        ImGui::Dummy(ImVec2(0, 60));
-        center_text("在左侧选中一个 NAL，这里显示它所属的帧");
-        return;
-    }
-
-    const int fi = frame_index_of_nal(static_cast<uint32_t>(selected));
-    if (fi < 0) {
-        ImGui::Dummy(ImVec2(0, 60));
-        center_text("选中的 NAL 不属于任何帧");
-        return;
-    }
-
-    // 换帧才重新解码
-    if (preview_frame != fi) {
-        preview_frame = fi;
-        std::string err;
-        if (!previewer.decode(an, static_cast<size_t>(fi), preview_img, err)) {
-            preview_err = err;
-            preview_tex = 0;
-        } else {
-            preview_err.clear();
-            preview_tex = gui_upload_texture(preview_img.bgra.data(), preview_img.width,
-                                             preview_img.height);
-        }
-    }
-
-    if (!preview_err.empty()) {
-        ImGui::Dummy(ImVec2(0, 20));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.55f, 0.45f, 1.0f));
-        ImGui::TextWrapped("%s", preview_err.c_str());
-        ImGui::PopStyleColor();
-        if (ImGui::Button("重试")) {
-            preview_frame = -1;
-            preview_err.clear();
-        }
-        return;
-    }
-
-    if (!preview_tex || preview_img.width <= 0) {
-        center_text("解码中…");
-        return;
-    }
-
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float max_w = std::max(64.0f, avail.x - 8.0f);
-    const float max_h = std::max(64.0f, avail.y - 46.0f);
-    float scale = std::min(max_w / static_cast<float>(preview_img.width),
-                           max_h / static_cast<float>(preview_img.height));
-    if (scale > 1.0f) scale = 1.0f;      // 不放大，避免糊
-    const ImVec2 sz(static_cast<float>(preview_img.width) * scale,
-                    static_cast<float>(preview_img.height) * scale);
-
-    const ImVec2 cur = ImGui::GetCursorPos();
-    ImGui::SetCursorPosX(cur.x + (avail.x - sz.x) * 0.5f);
-    ImGui::Image(preview_tex, sz);
-    ImGui::TextDisabled("帧 %d   %c   %dx%d   （按 ← → 可逐帧步进）", fi,
-                        an.frames[static_cast<size_t>(fi)].type, preview_img.width,
-                        preview_img.height);
 }
 
 void App::draw_params_tab() {
