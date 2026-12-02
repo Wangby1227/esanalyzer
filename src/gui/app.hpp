@@ -1,5 +1,6 @@
 #pragma once
 #include "analyze.hpp"
+#include "preview.hpp"
 
 #include "imgui.h"
 
@@ -40,6 +41,13 @@ struct App {
     int   pending_tab = -1;       // >0 时强制切一次页签（0 hex / 1 参数 / 2 帧）
     std::string export_status;    // 导出结果，显示在状态栏
 
+    // 帧预览
+    esx::FramePreviewer previewer;
+    esx::PreviewFrame   preview_img;
+    int                 preview_frame = -1;   // 当前已解码的帧号
+    std::string         preview_err;
+    ImTextureID         preview_tex = 0;
+
     void open_file(const std::string& utf8_path);
     void shutdown();                // join 后台线程，退出前必须调用
     void draw();                    // 画整个界面
@@ -54,6 +62,8 @@ private:
     void do_export_stream();
     void do_export_csv();
     void do_split_frames();
+    void draw_preview();
+    void step_frame(int dir);
     int  frame_index_of_nal(uint32_t ni) const;  // 找不到返回 -1
     void draw_nal_list(float width);
     void draw_detail();
@@ -68,5 +78,6 @@ private:
 std::string open_file_dialog();
 std::string save_file_dialog(const wchar_t* filter, const wchar_t* def_ext, const char* default_name);
 void ensure_dir_exists(const std::string& utf8_path);
+ImTextureID gui_upload_texture(const void* bgra, int w, int h);
 
 } // namespace gui

@@ -27,9 +27,27 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
 
+      - name: Build static FFmpeg (h264/hevc decoders only)
+        shell: msys2 {0}
+        run: |
+          cd /tmp
+          curl -fsSL -o ff.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+          tar -xf ff.tar.xz
+          cd ffmpeg-7.1.1
+          ./configure --prefix=/tmp/ffmin \
+            --enable-static --disable-shared --disable-everything --disable-autodetect \
+            --enable-decoder=h264 --enable-decoder=hevc \
+            --enable-parser=h264 --enable-parser=hevc \
+            --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
+            --disable-swscale --disable-swresample --disable-network \
+            --disable-encoders --disable-muxers --disable-demuxers --disable-bsfs \
+            --disable-indevs --disable-outdevs --disable-postproc --disable-debug
+          make -j$(nproc)
+          make install
+
       - name: Configure
         shell: msys2 {0}
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT=$(cygpath -m /tmp/ffmin)
 
       - name: Build
         shell: msys2 {0}

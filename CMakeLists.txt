@@ -22,6 +22,28 @@ add_library(esx STATIC
 target_include_directories(esx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(esx PUBLIC Threads::Threads)
 
+# ------------------------------------------------------------------ 帧预览
+# 需要一份静态编译的 FFmpeg（只要 h264/hevc 解码器）。没找到就自动关掉，
+# 工具照常能分析，只是"预览"页提示未启用。
+option(ENABLE_PREVIEW "Build frame preview with static FFmpeg" ON)
+set(FFMPEG_ROOT "" CACHE PATH "Static FFmpeg prefix (contains include/ and lib/)")
+
+set(ESX_PREVIEW_LIBS "")
+if(ENABLE_PREVIEW AND FFMPEG_ROOT AND EXISTS "${FFMPEG_ROOT}/include/libavcodec/avcodec.h")
+    message(STATUS "Frame preview: ON (${FFMPEG_ROOT})")
+    target_sources(esx PRIVATE src/preview.cpp)
+    target_include_directories(esx PRIVATE ${FFMPEG_ROOT}/include)
+    target_compile_definitions(esx PRIVATE ESX_HAVE_PREVIEW=1)
+    set(ESX_PREVIEW_LIBS
+        ${FFMPEG_ROOT}/lib/libavcodec.a
+        ${FFMPEG_ROOT}/lib/libavutil.a
+        bcrypt ws2_32 user32 gdi32 ole32 uuid oleaut32 winmm version secur32)
+else()
+    message(STATUS "Frame preview: OFF (no static FFmpeg at FFMPEG_ROOT)")
+    target_sources(esx PRIVATE src/preview.cpp)
+    target_compile_definitions(esx PRIVATE ESX_HAVE_PREVIEW=0)
+endif()
+
 if(MSVC)
     target_compile_options(esx PUBLIC /utf-8 /W3)
 else()
@@ -71,7 +93,7 @@ if(WIN32 AND EXISTS ${IMGUI_DIR}/imgui.cpp)
         src/gui/app.cpp
         src/gui/app.rc
     )
-    target_link_libraries(esanalyzer-gui PRIVATE esx imgui comdlg32 shell32 dwmapi)
+    target_link_libraries(esanalyzer-gui PRIVATE esx imgui comdlg32 shell32 dwmapi ${ESX_PREVIEW_LIBS})
     if(MINGW)
         target_link_options(esanalyzer-gui PRIVATE -static)
     endif()

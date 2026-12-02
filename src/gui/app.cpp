@@ -76,6 +76,11 @@ void App::open_file(const std::string& p) {
     selected = -1;
     frame_sel = -1;
     export_status.clear();
+    // 预览缓存跟着作废（解码器状态、纹理、已解帧号）
+    previewer.reset();
+    preview_frame = -1;
+    preview_tex = 0;
+    preview_err.clear();
     filter_type = -2;
     filter_dirty = true;
     visible.clear();
@@ -100,6 +105,8 @@ void App::poll_worker() {
     if (loaded) {
         status = "已加载";
         filter_dirty = true;
+        // 默认选中第一个 NAL，右侧页签直接有内容看
+        if (selected < 0 && !an.table.nals.empty()) selected = 0;
     } else {
         status = "分析失败：不是有效的 Annex-B 码流";
     }
@@ -234,6 +241,11 @@ void App::draw() {
     if (!busy.load() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
         std::string p = open_file_dialog();
         if (!p.empty()) open_file(p);
+    }
+    // 逐帧步进
+    if (loaded && !busy.load() && !ImGui::GetIO().WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) step_frame(-1);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) step_frame(1);
     }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -499,11 +511,12 @@ void App::draw_detail() {
         return;
     }
     if (ImGui::BeginTabBar("##dt")) {
-        ImGuiTabItemFlags f[3] = {0, 0, 0};
-        if (pending_tab >= 0 && pending_tab < 3) f[pending_tab] = ImGuiTabItemFlags_SetSelected;
+        ImGuiTabItemFlags f[4] = {0, 0, 0, 0};
+        if (pending_tab >= 0 && pending_tab < 4) f[pending_tab] = ImGuiTabItemFlags_SetSelected;
         if (ImGui::BeginTabItem("十六进制", nullptr, f[0])) { draw_hex(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("参数集", nullptr, f[1])) { draw_params_tab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("帧", nullptr, f[2])) { draw_frames_tab(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("预览", nullptr, f[3])) { draw_preview(); ImGui::EndTabItem(); }
         pending_tab = -1;
         ImGui::EndTabBar();
     }
@@ -584,6 +597,89 @@ void App::draw_hex() {
         ImGui::TextDisabled("仅显示前 %s / 共 %zu 字节", human_size(static_cast<double>(limit)).c_str(), total);
 }
 
+void App::step_frame(int dir) {
+    if (an.frames.empty()) return;
+    int fi = (selected >= 0) ? frame_index_of_nal(static_cast<uint32_t>(selected)) : -1;
+    if (fi < 0) fi = 0;
+    else fi += dir;
+    if (fi < 0) fi = 0;
+    const int last = static_cast<int>(an.frames.size()) - 1;
+    if (fi > last) fi = last;
+    selected = static_cast<int>(an.frames[static_cast<size_t>(fi)].nal_idx);
+    preview_frame = -1;      // 强制重解
+}
+
+void App::draw_preview() {
+    if (!esx::preview_supported()) {
+        ImGui::Dummy(ImVec2(0, 60));
+        center_text("这个构建没有启用帧预览");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.50f, 0.50f, 0.55f, 1.0f));
+        center_text("编译时加 -DFFMPEG_ROOT=<静态 FFmpeg 目录> 即可开启");
+        ImGui::PopStyleColor();
+        return;
+    }
+
+    if (selected < 0) {
+        ImGui::Dummy(ImVec2(0, 60));
+        center_text("在左侧选中一个 NAL，这里显示它所属的帧");
+        return;
+    }
+
+    const int fi = frame_index_of_nal(static_cast<uint32_t>(selected));
+    if (fi < 0) {
+        ImGui::Dummy(ImVec2(0, 60));
+        center_text("选中的 NAL 不属于任何帧");
+        return;
+    }
+
+    // 换帧才重新解码
+    if (preview_frame != fi) {
+        preview_frame = fi;
+        std::string err;
+        if (!previewer.decode(an, static_cast<size_t>(fi), preview_img, err)) {
+            preview_err = err;
+            preview_tex = 0;
+        } else {
+            preview_err.clear();
+            preview_tex = gui_upload_texture(preview_img.bgra.data(), preview_img.width,
+                                             preview_img.height);
+        }
+    }
+
+    if (!preview_err.empty()) {
+        ImGui::Dummy(ImVec2(0, 20));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.55f, 0.45f, 1.0f));
+        ImGui::TextWrapped("%s", preview_err.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::Button("重试")) {
+            preview_frame = -1;
+            preview_err.clear();
+        }
+        return;
+    }
+
+    if (!preview_tex || preview_img.width <= 0) {
+        center_text("解码中…");
+        return;
+    }
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float max_w = std::max(64.0f, avail.x - 8.0f);
+    const float max_h = std::max(64.0f, avail.y - 46.0f);
+    float scale = std::min(max_w / static_cast<float>(preview_img.width),
+                           max_h / static_cast<float>(preview_img.height));
+    if (scale > 1.0f) scale = 1.0f;      // 不放大，避免糊
+    const ImVec2 sz(static_cast<float>(preview_img.width) * scale,
+                    static_cast<float>(preview_img.height) * scale);
+
+    const ImVec2 cur = ImGui::GetCursorPos();
+    ImGui::SetCursorPosX(cur.x + (avail.x - sz.x) * 0.5f);
+    ImGui::Image(preview_tex, sz);
+    ImGui::TextDisabled("帧 %d   %c   %dx%d   （按 ← → 可逐帧步进）", fi,
+                        an.frames[static_cast<size_t>(fi)].type, preview_img.width,
+                        preview_img.height);
+}
+
 void App::draw_params_tab() {
     ImGui::BeginChild("##params");    if (!an.sps_list.empty()) {
         ImGui::SeparatorText("SPS");
@@ -655,6 +751,69 @@ void App::draw_params_tab() {
             ImGui::Text("%s", human_size(static_cast<double>(kv.second.bytes)).c_str());
         }
         ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("码率");
+    {
+        const auto& fr = an.frame_list();
+        const double fps = an.sps_list.empty() ? 0.0 : an.sps_list[0].fps;
+        if (fr.size() < 4 || fps <= 0.0) {
+            ImGui::TextDisabled("数据不足（需要 SPS 里的帧率信息）");
+        } else {
+            // 按秒切桶，每桶算这一秒的实际码率
+            const size_t per_sec = static_cast<size_t>(std::max(1.0, fps));
+            std::vector<double> bps;
+            bps.reserve(fr.size() / per_sec + 1);
+            for (size_t i = 0; i < fr.size(); i += per_sec) {
+                const size_t j = std::min(fr.size(), i + per_sec);
+                uint64_t sum = 0;
+                for (size_t k = i; k < j; ++k) sum += fr[k].bytes;
+                const double sec = static_cast<double>(j - i) / fps;
+                bps.push_back(static_cast<double>(sum) * 8.0 / std::max(1e-6, sec));
+            }
+            double sum = 0.0, mx = 0.0, mn = 1e18;
+            size_t mx_i = 0;
+            for (size_t i = 0; i < bps.size(); ++i) {
+                sum += bps[i];
+                if (bps[i] > mx) { mx = bps[i]; mx_i = i; }
+                if (bps[i] < mn) mn = bps[i];
+            }
+            const double avg = sum / static_cast<double>(bps.size());
+            const double ratio = avg > 0.0 ? mx / avg : 0.0;
+
+            auto mbit = [](double v) {
+                char b[32];
+                std::snprintf(b, sizeof(b), "%.2f Mbps", v / 1e6);
+                return std::string(b);
+            };
+            ImGui::Text("平均 %s   峰值 %s（第 %zu 秒）   最低 %s",
+                        mbit(avg).c_str(), mbit(mx).c_str(), mx_i, mbit(mn).c_str());
+            if (ratio < 1.25)
+                ImGui::TextColored(ImVec4(0.62f, 0.85f, 0.55f, 1.0f),
+                                   "编码方式：接近 CBR（峰值/平均 x%.2f）", ratio);
+            else
+                ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.42f, 1.0f),
+                                   "编码方式：VBR（峰值/平均 x%.2f）", ratio);
+
+            // 每秒码率柱状图
+            const float w = ImGui::GetContentRegionAvail().x;
+            const float h = 54.0f;
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(23, 23, 26, 255));
+            const size_t nb = bps.size();
+            const float bw = w / static_cast<float>(nb);
+            for (size_t i = 0; i < nb; ++i) {
+                const float bh = mx > 0.0 ? static_cast<float>(bps[i] / mx) * (h - 4.0f) : 0.0f;
+                dl->AddRectFilled(ImVec2(p0.x + static_cast<float>(i) * bw, p0.y + h - bh),
+                                  ImVec2(p0.x + static_cast<float>(i + 1) * bw - 1.0f, p0.y + h),
+                                  bps[i] == mx ? IM_COL32(238, 104, 94, 235)
+                                               : IM_COL32(96, 164, 232, 220));
+            }
+            dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(70, 70, 76, 255));
+            ImGui::Dummy(ImVec2(w, h));
+            ImGui::TextDisabled("%zu 秒，每根柱子一秒（红 = 峰值）", nb);
+        }
     }
 
     ImGui::SeparatorText("导出");

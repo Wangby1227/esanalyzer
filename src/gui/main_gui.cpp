@@ -19,6 +19,58 @@ static bool                    g_SwapChainOccluded = false;
 static UINT                    g_ResizeWidth = 0;
 static UINT                    g_ResizeHeight = 0;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+
+// ---------------------------------------------------------------- 预览纹理
+// 预览帧用：尺寸不变就复用，内容每次覆盖（B8G8R8A8 正好对应 BGRA）
+namespace gui {
+ImTextureID gui_upload_texture(const void* bgra, int w, int h) {
+    static ID3D11Texture2D* tex = nullptr;
+    static ID3D11ShaderResourceView* srv = nullptr;
+    static int tw = 0, th = 0;
+
+    if (!g_pd3dDevice || !bgra || w <= 0 || h <= 0) return 0;
+
+    if (!tex || tw != w || th != h) {
+        if (srv) { srv->Release(); srv = nullptr; }
+        if (tex) { tex->Release(); tex = nullptr; }
+
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(w);
+        d.Height = static_cast<UINT>(h);
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(g_pd3dDevice->CreateTexture2D(&d, nullptr, &tex))) { tex = nullptr; return 0; }
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = d.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        if (FAILED(g_pd3dDevice->CreateShaderResourceView(tex, &sd, &srv))) {
+            tex->Release(); tex = nullptr; srv = nullptr;
+            return 0;
+        }
+        tw = w;
+        th = h;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (FAILED(g_pd3dDeviceContext->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+        return (ImTextureID)(uintptr_t)srv;
+
+    const uint8_t* src = static_cast<const uint8_t*>(bgra);
+    for (int y = 0; y < h; ++y)
+        std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
+                    src + static_cast<size_t>(y) * static_cast<size_t>(w) * 4,
+                    static_cast<size_t>(w) * 4);
+    g_pd3dDeviceContext->Unmap(tex, 0);
+    return (ImTextureID)(uintptr_t)srv;
+}
+} // namespace gui
 static gui::App*               g_app = nullptr;
 
 static bool  CreateDeviceD3D(HWND hWnd);
@@ -50,10 +102,11 @@ static void load_fonts() {
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
     builder.AddText(
-        "·×—一不与丢个中于仅从件任何侧偏先入全六共内出分切列创到制前加十参口只可吃含告器"
-        "在均型处备大失始字存完容导小属左已布帧常平序底度建开引当录性或所才打扫把拖按排描"
-        "提效数整文断是显有未析档正步段没流点率现的码示私移窗第类索绘续编缺能致节裸要解警"
-        "记设象败起载辨还进连选部重钮锯长集需页顺齿（），：；");
+        "·×—一下不与丢个中于仅从件任低何侧信值偏先入全六共内出分切列创到制前加包十参口只"
+        "可吃含告器在均型处备大失始子字存完容导小属峰左已布帧常平序底度建开式引当录性息或"
+        "所才打扫把拖按据排接描提效数整文断方是显最有未析柱根档正步段每没流点率现的码示私"
+        "秒移窗第类索红绘续编缺能致节裸要解警记设象败起足载辨近还进连选部里重钮锯长集需页"
+        "顺齿（），：；");
     g_cjk_ranges.clear();
     builder.BuildRanges(&g_cjk_ranges);
 
@@ -160,6 +213,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                     if (t == "hex") app.pending_tab = 0;
                     else if (t == "params") app.pending_tab = 1;
                     else if (t == "frames") app.pending_tab = 2;
+                    else if (t == "preview") app.pending_tab = 3;
                 } else if (!a.empty() && a[0] != '-') {
                     app.open_file(a);
                 }
